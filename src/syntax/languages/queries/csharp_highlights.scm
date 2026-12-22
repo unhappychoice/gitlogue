@@ -60,6 +60,7 @@
 ;; Comments
 
 (comment) @comment
+(documentation_comment) @comment
 
 ;; Tokens
 

@@ -498,6 +498,28 @@ mod tests {
     }
 
     #[test]
+    fn csharp_highlights_regular_and_documentation_comments() {
+        let source = "// note\nclass A {\n    /// <summary>Adds.</summary>\n    void F() {}\n}\n";
+        let mut highlighter = Highlighter::new();
+        assert!(highlighter.set_language_from_path("a.cs"));
+        let spans = highlighter.highlight(source);
+
+        ["// note", "/// <summary>Adds.</summary>"]
+            .iter()
+            .for_each(|comment| {
+                assert!(
+                    spans.iter().any(|span| {
+                        span.token_type == TokenType::Comment
+                            && source
+                                .get(span.start..span.end)
+                                .is_some_and(|text| text.trim_end() == *comment)
+                    }),
+                    "expected {comment:?} to be a comment"
+                );
+            });
+    }
+
+    #[test]
     fn godot_languages_highlight_representative_tokens() {
         fn assert_highlights(path: &str, source: &str, expected: &[(&str, TokenType)]) {
             let mut highlighter = Highlighter::new();
