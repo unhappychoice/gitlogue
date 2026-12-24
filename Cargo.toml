@@ -31,7 +31,7 @@ clap = { version = "4.6", features = ["derive"] }
 crossterm = "0.29"
 ctrlc = { version = "3.5", features = ["termination"] }
 dirs = "7.0"
-git2 = { version = "0.21", features = ["vendored-openssl", "vendored-libgit2"] }
+git2 = { version = "0.22", features = ["vendored-openssl", "vendored-libgit2"] }
 globset = "0.4"
 rand = "0.10"
 ratatui = "0.30"
