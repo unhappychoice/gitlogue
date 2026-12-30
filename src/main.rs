@@ -52,6 +52,14 @@ pub struct Args {
     pub commit: Option<String>,
 
     #[arg(
+        long,
+        value_name = "BRANCH",
+        conflicts_with_all = ["commit", "watch"],
+        help = "Replay commits in BRANCH..HEAD (default: local branch named by origin/HEAD, then main or master)"
+    )]
+    pub base: Option<Option<String>>,
+
+    #[arg(
         short,
         long,
         value_name = "MS",
@@ -310,6 +318,14 @@ fn parse_speed_rules(cli_rules: &[String], config_rules: &[String]) -> Vec<Speed
         .collect()
 }
 
+fn load_range_commit(repo: &GitRepository, order: PlaybackOrder) -> Result<git::CommitMetadata> {
+    match order {
+        PlaybackOrder::Random => repo.random_range_commit(),
+        PlaybackOrder::Asc => repo.next_range_commit_asc(),
+        PlaybackOrder::Desc => repo.next_range_commit_desc(),
+    }
+}
+
 fn load_initial_commit(
     repo: &GitRepository,
     commit: Option<&str>,
@@ -317,11 +333,7 @@ fn load_initial_commit(
 ) -> Result<git::CommitMetadata> {
     if is_range_mode(commit) {
         repo.set_commit_range(commit.expect("range mode requires a commit spec"))?;
-        return match order {
-            PlaybackOrder::Random => repo.random_range_commit(),
-            PlaybackOrder::Asc => repo.next_range_commit_asc(),
-            PlaybackOrder::Desc => repo.next_range_commit_desc(),
-        };
+        return load_range_commit(repo, order);
     }
 
     if let Some(commit_hash) = commit {
@@ -430,7 +442,7 @@ fn prepare_commit_playback(
 ) -> Result<CommitPlaybackPlan> {
     apply_commit_filters(repo, args)?;
 
-    let is_range_mode = is_range_mode(args.commit.as_deref());
+    let is_range_mode = args.base.is_some() || is_range_mode(args.commit.as_deref());
     let is_filtered = has_commit_filters(args);
     let patterns = collect_ignore_patterns(
         &config.ignore_patterns,
@@ -448,7 +460,12 @@ fn prepare_commit_playback(
         config,
         config.loop_playback,
     )?;
-    let metadata = load_initial_commit(repo, args.commit.as_deref(), order)?;
+    let metadata = if let Some(base) = &args.base {
+        repo.set_base_range(base.as_deref())?;
+        load_range_commit(repo, order)?
+    } else {
+        load_initial_commit(repo, args.commit.as_deref(), order)?
+    };
     let keep_repo_ref = should_keep_repo_ref(
         is_range_mode,
         is_filtered,
@@ -827,6 +844,7 @@ mod tests {
         Args {
             path,
             commit: None,
+            base: None,
             speed: None,
             theme: None,
             background: None,
@@ -1112,6 +1130,82 @@ mod tests {
         assert_eq!(plan.runtime.speed, 12);
         assert!(!plan.runtime.loop_playback);
 
+        Ok(())
+    }
+
+    #[test]
+    fn base_replays_only_the_topic_side_of_a_fork_in_range_order() -> Result<()> {
+        let test = TestRepo::new();
+        let git = &test.repo;
+        git.set_head("refs/heads/develop")?;
+        test.commit_file("file", "common", "common", 1);
+        git.branch("topic", &git.head()?.peel_to_commit()?, false)?;
+        test.commit_file("file", "upstream", "upstream", 2);
+        let upstream = git.head()?.peel_to_commit()?;
+        git.set_head("refs/heads/topic")?;
+        let first = test.commit_file("file", "first", "first", 3);
+        git.branch("main", &git.head()?.peel_to_commit()?, false)?;
+        let second = test.commit_file("file", "second", "second", 4);
+
+        let mut repo = GitRepository::open(&test.path)?;
+        let args = Args::try_parse_from(["gitlogue", "--base", "develop"])?;
+        let plan = prepare_commit_playback(&mut repo, &args, &Config::default())?;
+        assert!(plan.is_range_mode && plan.keep_repo_ref);
+        assert_eq!(plan.order, PlaybackOrder::Asc);
+        assert_eq!(plan.metadata.hash, first);
+        assert_eq!(repo.next_range_commit_asc()?.hash, second);
+        assert!(repo.next_range_commit_asc().is_err());
+
+        // The recorded default takes precedence over main.
+        let remote = "refs/remotes/origin/develop";
+        git.reference(remote, upstream.id(), false, "test")?;
+        git.reference_symbolic("refs/remotes/origin/HEAD", remote, false, "test")?;
+        let args = Args::try_parse_from(["gitlogue", "--base", "--order", "desc"])?;
+        let plan = prepare_commit_playback(&mut repo, &args, &Config::default())?;
+        assert_eq!(plan.order, PlaybackOrder::Desc);
+        assert_eq!(plan.metadata.hash, second);
+        assert_eq!(repo.next_range_commit_desc()?.hash, first);
+        assert!(repo.next_range_commit_desc().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn base_prefers_main_over_master_and_includes_unique_merges() -> Result<()> {
+        let test = TestRepo::new();
+        let git = &test.repo;
+        git.set_head("refs/heads/topic")?;
+        test.commit_file("file", "shared", "shared", 1);
+        let shared = git.head()?.peel_to_commit()?;
+        git.branch("master", &shared, false)?;
+        let first = test.commit_file("file", "first", "first", 2);
+        let repo = GitRepository::open(&test.path)?;
+        repo.set_base_range(None)?;
+        assert_eq!(repo.next_range_commit_asc()?.hash, first);
+
+        git.branch("main", &git.head()?.peel_to_commit()?, false)?;
+        git.set_head("refs/heads/main")?;
+        test.commit_file("file", "upstream", "upstream", 3);
+        let upstream = git.head()?.peel_to_commit()?;
+        git.set_head("refs/heads/topic")?;
+        let second = test.commit_file("file", "second", "second", 4);
+        let head = git.head()?.peel_to_commit()?;
+        let sig = head.author();
+        let merge = git.commit(
+            Some("HEAD"),
+            &sig,
+            &sig,
+            "merge",
+            &head.tree()?,
+            &[&head, &upstream],
+        )?;
+        repo.set_base_range(None)?;
+        assert_eq!(repo.next_range_commit_asc()?.hash, second);
+        assert_eq!(repo.next_range_commit_asc()?.hash, merge.to_string());
+        assert!(repo.next_range_commit_asc().is_err());
+
+        repo.set_commit_range("main..HEAD")?;
+        assert_eq!(repo.next_range_commit_asc()?.hash, second);
+        assert!(repo.next_range_commit_asc().is_err());
         Ok(())
     }
 
