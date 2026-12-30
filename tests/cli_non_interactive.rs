@@ -314,36 +314,21 @@ fn base_rejects_subcommands_before_repository_or_config_access() -> Result<()> {
 }
 
 #[test]
-fn base_with_equals_selects_a_branch_named_diff() -> Result<()> {
-    let home = TempHome::new()?;
-    let repo = TestRepo::new()?;
-    repo.repo.set_head("refs/heads/topic")?;
-    repo.commit_file("file", "one", "initial", 1)?;
-    repo.repo
-        .branch("diff", &repo.repo.head()?.peel_to_commit()?, false)?;
-    repo.commit_file("file", "two", "topic", 2)?;
-
-    let output = run_in_pseudo_tty(
-        &home,
-        &["--path", repo_path(&repo).to_str().unwrap(), "--base=diff"],
-        b"q",
-    )?;
-    assert!(output.status.success(), "{}", stderr(&output));
-    Ok(())
-}
-
-#[test]
 fn base_reports_missing_invalid_and_empty_ranges_before_ui_startup() -> Result<()> {
     let home = TempHome::new()?;
     let repo = TestRepo::new()?;
     repo.repo.set_head("refs/heads/topic")?;
     let id = repo.commit_file("file", "one", "initial", 1)?;
     repo.repo
+        .branch("diff", &repo.repo.head()?.peel_to_commit()?, false)?;
+    repo.repo
         .reference("refs/tags/v1", id.parse()?, false, "test")?;
 
     for (args, expected) in [
         (&["--base"][..], "Cannot determine the default branch"),
         (&["--base", "topic"], "No commits found in range"),
+        (&["--base=diff"], "No commits found in range"),
+        (&["--base", "diff"], "cannot be used with"),
         (&["--base", "v1"], "Local base branch 'v1' not found"),
         (&["--base", "HEAD~1"], "Invalid base branch"),
         (&["--base="], "Invalid base branch"),
