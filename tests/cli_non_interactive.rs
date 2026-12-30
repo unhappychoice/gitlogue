@@ -284,6 +284,55 @@ fn diff_subcommand_with_invalid_theme_fails_before_ui_startup() -> Result<()> {
 }
 
 #[test]
+fn base_rejects_subcommands_before_repository_or_config_access() -> Result<()> {
+    let home = TempHome::new()?;
+    let repo = TestRepo::new()?;
+    repo.repo.set_head("refs/heads/topic")?;
+    repo.commit_file("file", "one", "initial", 1)?;
+
+    for args in [
+        &["--base", "missing", "diff"][..],
+        &["--base", "missing", "diff", "--unstaged"],
+        &["--base", "topic", "diff", "--unstaged"],
+        &["--base", "diff"],
+        &["--base", "diff", "--unstaged"],
+        &["--base", "--path", "missing", "diff"],
+        &["--base", "theme", "list"],
+        &["--base=topic", "theme", "set", "nord"],
+    ] {
+        let output = run_command(command_with_home(&home).current_dir(&repo.path).args(args))?;
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert_eq!(stdout(&output), "");
+        let error = stderr(&output);
+        assert!(
+            error.contains("--base") && error.contains("cannot be used with"),
+            "{args:?}: {error}"
+        );
+        assert!(!home.config_path().exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn base_with_equals_selects_a_branch_named_diff() -> Result<()> {
+    let home = TempHome::new()?;
+    let repo = TestRepo::new()?;
+    repo.repo.set_head("refs/heads/topic")?;
+    repo.commit_file("file", "one", "initial", 1)?;
+    repo.repo
+        .branch("diff", &repo.repo.head()?.peel_to_commit()?, false)?;
+    repo.commit_file("file", "two", "topic", 2)?;
+
+    let output = run_in_pseudo_tty(
+        &home,
+        &["--path", repo_path(&repo).to_str().unwrap(), "--base=diff"],
+        b"q",
+    )?;
+    assert!(output.status.success(), "{}", stderr(&output));
+    Ok(())
+}
+
+#[test]
 fn base_reports_missing_invalid_and_empty_ranges_before_ui_startup() -> Result<()> {
     let home = TempHome::new()?;
     let repo = TestRepo::new()?;

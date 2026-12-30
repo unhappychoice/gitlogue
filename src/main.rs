@@ -10,7 +10,7 @@ mod widgets;
 
 use animation::SpeedRule;
 use anyhow::{Context, Result};
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use config::Config;
 use git::{DiffMode, GitRepository};
 use std::path::{Path, PathBuf};
@@ -570,8 +570,30 @@ fn persist_theme_selection(name: &str) -> Result<String> {
     Config::config_path().map(|path| format!("Theme set to '{name}' in {}", path.display()))
 }
 
+fn base_subcommand_conflict() -> ! {
+    Args::command()
+        .error(
+            clap::error::ErrorKind::ArgumentConflict,
+            "--base cannot be used with the 'diff' or 'theme' subcommands. Use --base=diff or --base=theme for a branch with that name.",
+        )
+        .exit()
+}
+
 fn main() -> Result<()> {
+    // Clap would consume a subcommand immediately after --base as its optional value.
+    let mut argv = std::env::args_os().skip(1);
+    if argv.any(|arg| arg == "--base")
+        && argv
+            .next()
+            .is_some_and(|arg| arg == "diff" || arg == "theme")
+    {
+        base_subcommand_conflict();
+    }
+
     let args = Args::parse();
+    if args.base.is_some() && args.command.is_some() {
+        base_subcommand_conflict();
+    }
 
     // Handle --license flag
     if args.license {

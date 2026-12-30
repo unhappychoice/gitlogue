@@ -91,7 +91,8 @@ gitlogue --base --order desc
 With no branch name, gitlogue looks for the local branch named by the stored
 `origin/HEAD`, then `main`, then `master`. It never fetches from a remote.
 If none exists, specify a local branch. You cannot combine `--base` with
-`--commit` or `--watch`.
+`--commit`, `--watch`, or a subcommand. For a branch named `diff` or `theme`,
+use `--base=diff` or `--base=theme`.
 
 ### `--author <PATTERN>` / `-a <PATTERN>`
 
