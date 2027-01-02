@@ -77,6 +77,23 @@ When using commit ranges:
 - Merge commits are automatically excluded
 - Use `--loop` to replay the range continuously
 
+### `--base [BRANCH]`
+
+Replay commits reachable from `HEAD` but absent from a local branch, including
+merges (`git log BRANCH..HEAD`). Playback starts with the oldest commit by
+default. Use `--order` to change the order.
+
+```bash
+gitlogue --base develop
+gitlogue --base --order desc
+```
+
+With no branch name, gitlogue looks for the local branch named by the stored
+`origin/HEAD`, then `main`, then `master`. It never fetches from a remote.
+If none exists, specify a local branch. You cannot combine `--base` with
+`--commit`, `--watch`, or a subcommand. For a branch named `diff` or `theme`,
+use `--base=diff` or `--base=theme`.
+
 ### `--author <PATTERN>` / `-a <PATTERN>`
 
 Filter commits by author name or email address. The filter performs a case-insensitive partial match against both the author's name and email.
@@ -234,7 +251,7 @@ gitlogue --watch --speed 10   # Faster typing for live demos
 - Queued commits are replayed back-to-back in chronological order
 - Typing speeds up automatically while commits are queued, linearly from 1x (empty queue) to 10x (100 queued commits)
 - At most 100 commits are queued; when more arrive, the oldest queued commits are dropped
-- Cannot be combined with `--commit`, `--order`, `--loop`, `--author`, `--before`, or `--after`
+- Cannot be combined with `--commit`, `--base`, `--order`, `--loop`, `--author`, `--before`, or `--after`
 
 ### `--help`
 

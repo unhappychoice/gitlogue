@@ -1,7 +1,9 @@
 use anyhow::{Context, Result};
 use chrono::{DateTime, Local, Utc};
 use chrono_english::{parse_date_string, Dialect};
-use git2::{Commit as Git2Commit, Delta, DiffFindOptions, DiffOptions, Oid, Repository};
+use git2::{
+    Branch, BranchType, Commit as Git2Commit, Delta, DiffFindOptions, DiffOptions, Oid, Repository,
+};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use rand::RngExt;
 use std::cell::RefCell;
@@ -449,10 +451,47 @@ impl GitRepository {
     }
 
     pub fn set_commit_range(&self, range: &str) -> Result<()> {
-        let commits = self.parse_commit_range(range)?;
-        *self.commit_range.borrow_mut() = Some(commits);
-        *self.commit_index.borrow_mut() = 0;
-        Ok(())
+        let (start, end) = self.parse_commit_range(range)?;
+        self.set_range(start, end, false)
+    }
+
+    /// Replay the commits reachable only from HEAD, including merges as in `git log base..HEAD`.
+    pub fn set_base_range(&self, base: Option<&str>) -> Result<()> {
+        let branch = match base {
+            Some(name) => {
+                anyhow::ensure!(
+                    Branch::name_is_valid(name)?,
+                    "Invalid base branch: {name:?}"
+                );
+                self.repo
+                    .find_branch(name, BranchType::Local)
+                    .with_context(|| format!("Local base branch '{name}' not found"))?
+            }
+            None => self.default_base_branch()?,
+        };
+        let start = branch.get().peel_to_commit()?.id();
+        let end = self
+            .repo
+            .head()
+            .context("Cannot resolve HEAD")?
+            .peel_to_commit()?
+            .id();
+        self.set_range(Some(start), end, true)
+            .with_context(|| format!("Cannot replay {}..HEAD", branch.name().unwrap_or("base")))
+    }
+
+    fn default_base_branch(&self) -> Result<Branch<'_>> {
+        let head = self.repo.find_reference("refs/remotes/origin/HEAD").ok();
+        let default = head
+            .as_ref()
+            .and_then(|head| head.symbolic_target().ok().flatten())
+            .and_then(|target| target.strip_prefix("refs/remotes/origin/"));
+        let mut candidates = default.into_iter().chain(["main", "master"]);
+        candidates
+            .find_map(|name| self.repo.find_branch(name, BranchType::Local).ok())
+            .context(
+                "Cannot determine the default branch. Specify a local branch with --base <BRANCH>",
+            )
     }
 
     pub fn next_range_commit_asc(&self) -> Result<CommitMetadata> {
@@ -513,16 +552,17 @@ impl GitRepository {
         Self::extract_metadata_with_changes(&self.repo, &commit)
     }
 
-    // Collect non-merge commits from a revwalk, applying author and date filters if set
+    // Apply author and date filters to the selected history.
     fn collect_commits_from_revwalk(
         &self,
         revwalk: git2::Revwalk,
         context: &str,
+        include_merges: bool,
     ) -> Result<Vec<Oid>> {
         let mut commits = Vec::new();
         for oid in revwalk.filter_map(|oid| oid.ok()) {
             if let Ok(commit) = self.repo.find_commit(oid) {
-                if commit.parent_count() <= 1 {
+                if include_merges || commit.parent_count() <= 1 {
                     if let Some(ref pattern) = self.author_filter {
                         if !matches_author(&commit, pattern) {
                             continue;
@@ -547,13 +587,16 @@ impl GitRepository {
             {
                 anyhow::bail!("No commits found matching the filters {}", context);
             }
+            if include_merges {
+                anyhow::bail!("No commits found {}", context);
+            }
             anyhow::bail!("No non-merge commits found {}", context);
         }
 
         Ok(commits)
     }
 
-    fn parse_commit_range(&self, range: &str) -> Result<Vec<Oid>> {
+    fn parse_commit_range(&self, range: &str) -> Result<(Option<Oid>, Oid)> {
         // Reject symmetric difference operator (not supported)
         if range.contains("...") {
             anyhow::bail!(
@@ -585,16 +628,25 @@ impl GitRepository {
             self.repo.revparse_single(parts[1])?.id()
         };
 
+        Ok((start, end))
+    }
+
+    fn set_range(&self, start: Option<Oid>, end: Oid, include_merges: bool) -> Result<()> {
         let mut revwalk = self.repo.revwalk()?;
+        if include_merges {
+            revwalk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME)?;
+        }
         revwalk.push(end)?;
 
         if let Some(start_oid) = start {
             revwalk.hide(start_oid)?;
         }
 
-        let mut commits = self.collect_commits_from_revwalk(revwalk, "in range")?;
+        let mut commits = self.collect_commits_from_revwalk(revwalk, "in range", include_merges)?;
         commits.reverse();
-        Ok(commits)
+        *self.commit_range.borrow_mut() = Some(commits);
+        self.reset_index();
+        Ok(())
     }
 
     fn populate_cache(&self) -> Result<()> {
@@ -603,7 +655,7 @@ impl GitRepository {
             let mut revwalk = self.repo.revwalk()?;
             revwalk.push_head()?;
 
-            let candidates = self.collect_commits_from_revwalk(revwalk, "in repository")?;
+            let candidates = self.collect_commits_from_revwalk(revwalk, "in repository", false)?;
             *cache = Some(candidates);
         }
         Ok(())

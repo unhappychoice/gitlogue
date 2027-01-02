@@ -284,6 +284,65 @@ fn diff_subcommand_with_invalid_theme_fails_before_ui_startup() -> Result<()> {
 }
 
 #[test]
+fn base_rejects_subcommands_before_repository_or_config_access() -> Result<()> {
+    let home = TempHome::new()?;
+    let repo = TestRepo::new()?;
+    repo.repo.set_head("refs/heads/topic")?;
+    repo.commit_file("file", "one", "initial", 1)?;
+
+    for args in [
+        &["--base", "missing", "diff"][..],
+        &["--base", "missing", "diff", "--unstaged"],
+        &["--base", "topic", "diff", "--unstaged"],
+        &["--base", "diff"],
+        &["--base", "diff", "--unstaged"],
+        &["--base", "--path", "missing", "diff"],
+        &["--base", "theme", "list"],
+        &["--base=topic", "theme", "set", "nord"],
+    ] {
+        let output = run_command(command_with_home(&home).current_dir(&repo.path).args(args))?;
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert_eq!(stdout(&output), "");
+        let error = stderr(&output);
+        assert!(
+            error.contains("--base") && error.contains("cannot be used with"),
+            "{args:?}: {error}"
+        );
+        assert!(!home.config_path().exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn base_reports_missing_invalid_and_empty_ranges_before_ui_startup() -> Result<()> {
+    let home = TempHome::new()?;
+    let repo = TestRepo::new()?;
+    repo.repo.set_head("refs/heads/topic")?;
+    let id = repo.commit_file("file", "one", "initial", 1)?;
+    repo.repo
+        .branch("diff", &repo.repo.head()?.peel_to_commit()?, false)?;
+    repo.repo
+        .reference("refs/tags/v1", id.parse()?, false, "test")?;
+
+    for (args, expected) in [
+        (&["--base"][..], "Cannot determine the default branch"),
+        (&["--base", "topic"], "No commits found in range"),
+        (&["--base=diff"], "No commits found in range"),
+        (&["--base", "diff"], "cannot be used with"),
+        (&["--base", "v1"], "Local base branch 'v1' not found"),
+        (&["--base", "HEAD~1"], "Invalid base branch"),
+        (&["--base="], "Invalid base branch"),
+        (&["--base", "--commit", "HEAD"], "cannot be used with"),
+        (&["--base", "topic", "--watch"], "cannot be used with"),
+    ] {
+        let output = run_command(command_with_home(&home).current_dir(&repo.path).args(args))?;
+        assert!(!output.status.success());
+        assert!(stderr(&output).contains(expected), "{}", stderr(&output));
+    }
+    Ok(())
+}
+
+#[test]
 fn default_playback_fails_only_after_ui_startup_without_tty() -> Result<()> {
     let repo = TestRepo::new()?;
     repo.commit_file("src/main.rs", "fn main() {}\n", "initial", 1)?;
